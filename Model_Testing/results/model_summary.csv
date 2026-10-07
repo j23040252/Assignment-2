@@ -1,0 +1,4 @@
+Category,Best Model,Reason
+Regression,Gradient Boosting Regressor,Ranked first by RMSE (0.1012); MAE=0.0111. It also has the lowest MAE. R²=0.9999.
+Classification,LightGBM Classifier,"Best Macro F1 (1.0000), followed by Macro Recall (1.0000), Macro Precision (1.0000), and Accuracy (1.0000). Selected from 2 tied model(s) by registration order."
+Clustering,K-Means,"Silhouette=0.2342, Davies-Bouldin=1.6415, Calinski-Harabasz=603.8485."
