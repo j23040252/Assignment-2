@@ -32,6 +32,7 @@ nb1_cells = [
             "import pandas as pd\n",
             "import matplotlib.pyplot as plt\n",
             "import seaborn as sns\n",
+            "import joblib\n",
             "from sklearn.preprocessing import StandardScaler\n",
             "from sklearn.model_selection import train_test_split\n",
             "from sklearn.cluster import KMeans, AgglomerativeClustering, DBSCAN\n",
@@ -221,13 +222,10 @@ nb1_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 4: Final Model Selection & Pure K-Means Health Level Mapping\n",
+            "## Step 4: Final Model Selection, Health Profiling & Model Serialization (`joblib` Export)\n",
             "\n",
-            "### Final Model Decision Summary:\n",
-            "* **Winning Algorithm:** **K-Means Clustering** (Selected in Step 2).\n",
-            "* **Optimal Hyperparameter:** **$K=3$** (Finalized in Step 3 via Elbow Method & Silhouette Analysis).\n",
-            "  - **Out-of-Sample Generalization:** Validation Silhouette Score ($0.2541$) closely matches Train Silhouette Score ($0.2547$), confirming **zero cluster overfitting**.\n",
-            "  - **Clarity & Speed:** Partitions users cleanly into 3 health vulnerability tiers (**Low**, **Moderate**, **High**) with sub-millisecond real-time prediction speed.\n"
+            "### Model Serialization:\n",
+            "The trained scaler, winning K-Means model, and severity rank map are exported to `.joblib` files inside `models/` for seamless reuse in downstream notebooks and production web servers.\n"
         ]
     },
     {
@@ -255,6 +253,14 @@ nb1_cells = [
             "print('\\n=== K-Means Health Vulnerability Tier Distribution ===')\n",
             "print(df_health['Health_Vulnerability_Label'].value_counts())\n",
             "\n",
+            "# Export Model Artifacts via joblib for Notebook 03 & Web Deployment\n",
+            "models_dir = 'models'\n",
+            "os.makedirs(models_dir, exist_ok=True)\n",
+            "joblib.dump(scaler, os.path.join(models_dir, 'scaler_health.joblib'))\n",
+            "joblib.dump(best_kmeans, os.path.join(models_dir, 'kmeans_m1.joblib'))\n",
+            "joblib.dump(rank_map, os.path.join(models_dir, 'rank_map.joblib'))\n",
+            "print(f'\\nModel artifacts exported successfully to {os.path.abspath(models_dir)}')\n",
+            "\n",
             "plt.figure(figsize=(8, 4))\n",
             "sns.countplot(x='Health_Vulnerability_Label', data=df_health, hue='Health_Vulnerability_Label', palette='Set2', legend=False)\n",
             "plt.title('Distribution of User Health Vulnerability Tiers (Pure K-Means)')\n",
@@ -277,4 +283,4 @@ with open(nb_path, 'w', encoding='utf-8') as f:
         'nbformat_minor': 2
     }, f, indent=2)
 
-print('Updated 01_unsupervised_health_clustering.ipynb with Step 2 Decision Markdown and Elbow Method successfully!')
+print('Updated 01_unsupervised_health_clustering.ipynb with joblib export successfully!')

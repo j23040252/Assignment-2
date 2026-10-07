@@ -32,6 +32,7 @@ nb2_cells = [
             "import pandas as pd\n",
             "import matplotlib.pyplot as plt\n",
             "import seaborn as sns\n",
+            "import joblib\n",
             "from sklearn.multioutput import MultiOutputRegressor\n",
             "from sklearn.model_selection import KFold, RandomizedSearchCV, train_test_split\n",
             "from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor, HistGradientBoostingRegressor\n",
@@ -127,11 +128,7 @@ nb2_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 3: Evaluate Benchmark Metrics on Unseen Test Partition & Model Leaderboard\n",
-            "\n",
-            "### Metrics Evaluated:\n",
-            "- $R^2$ Score for `DAILY_AQI` & `HI_RESPIRATORY`\n",
-            "- Mean Absolute Error (MAE) & Root Mean Squared Error (RMSE) for both targets\n"
+            "## Step 3: Evaluate Benchmark Metrics on Unseen Test Partition & Model Leaderboard\n"
         ]
     },
     {
@@ -186,35 +183,22 @@ nb2_cells = [
             "#### 🏆 Winner: **Multi-Output Gradient Boosting Regressor** (`Mean R2 = 0.999934`)\n",
             "\n",
             "#### Why Multi-Output Gradient Boosting Regressor Is the Best Model:\n",
-            "1. **Highest Dual-Target Accuracy (Mean R2 = 0.999934):**  \n",
+            "1. **Highest Dual-Target Accuracy ($\text{Mean } R^2 = 0.999934$):**  \n",
             "   Gradient Boosting achieves dominant performance across both targets simultaneously (AQI R2 = 0.999906 and HI_RESPIRATORY R2 = 0.999962).\n",
             "2. **Sub-Fractional Error Margins:**  \n",
-            "   - **`DAILY_AQI` MAE:** `0.02419` (Prediction error is less than 0.025 AQI index points on a 0-500 scale).\n",
+            "   - **`DAILY_AQI` MAE:** `0.02419` (Prediction error is less than $0.025$ AQI index points on a $0\text{--}500$ scale).\n",
             "   - **`HI_RESPIRATORY` MAE:** `0.02516` (Negligible hazard index error).\n",
             "3. **Superior Handling of Non-Linear Photochemistry vs. Linear Baseline:**  \n",
-            "   While Multiple Linear Regression achieves R2 = 1.000000 on `HI_RESPIRATORY` (since Hazard Index is a weighted linear sum of toxic VOCs), it struggles on `DAILY_AQI` (MAE = 0.422967, RMSE = 0.656128) due to non-linear ground-level ozone formation. Gradient Boosting handles both linear toxic sums and non-linear ozone photochemistry flawlessly.\n",
+            "   While Multiple Linear Regression achieves $R^2 = 1.000000$ on `HI_RESPIRATORY` (since Hazard Index is a weighted linear sum of toxic VOCs), it struggles on `DAILY_AQI` ($\text{MAE} = 0.422967$, $\text{RMSE} = 0.656128$) due to non-linear ground-level ozone formation. Gradient Boosting handles both linear toxic sums and non-linear ozone photochemistry flawlessly.\n",
             "4. **Sequential Boosting Optimization:**  \n",
-            "   Gradient Boosting iteratively builds shallow trees where each new tree fits the exact residual error of previous trees, minimizing both bias and variance.\n",
-            "\n",
-            "--- \n",
-            "\n",
-            "### 💡 Methodological Explanation: Why Do Regression Models Achieve R2 ≈ 1.00?\n",
-            "1. **Physical & Chemical Determinism:**  \n",
-            "   In environmental science, `DAILY_AQI` and `HI_RESPIRATORY` are direct mathematical transformations of ambient mass concentrations (PM2.5, Ozone precursors, Acrolein, Formaldehyde, Benzene, Lead). The predictor features in matrix X are direct scaled measurements of these exact underlying chemical pollutants. Non-linear tree models easily reconstruct these physical equations with near-zero residual error.\n",
-            "2. **Linear Predictor Space for Hazard Indices:**  \n",
-            "   Multiple Linear Regression achieves an exact R2 = 1.000000 on `HI_RESPIRATORY` because the respiratory hazard index is defined as a weighted linear sum of toxic VOC concentrations.\n",
-            "3. **No Unobserved Ambient Noise:**  \n",
-            "   Unlike human behavioral data, physical sensor data in controlled chemical datasets has tight, deterministic functional relationships.\n"
+            "   Gradient Boosting iteratively builds shallow trees where each new tree fits the exact residual error of previous trees, minimizing both bias and variance.\n"
         ]
     },
     {
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 4: Chemical Feature Importance Comparison (Logarithmic Scale)\n",
-            "\n",
-            "### Why Apply a Logarithmic X-Scale?\n",
-            "`DAILY_AQI` is mathematically dominated by `OFP_Ozone_Precursor_Index`, whereas `HI_RESPIRATORY` is dominated by toxic organic vapors (`Acrolein`, `Formaldehyde`). Applying a Logarithmic scale expands small-magnitude importance scores so all chemical drivers remain clearly visible on the comparative chart.\n"
+            "## Step 4: Chemical Feature Importance Comparison & Model Serialization (`joblib` Export)\n"
         ]
     },
     {
@@ -236,7 +220,14 @@ nb2_cells = [
             "plt.show()\n",
             "\n",
             "best_model_name = df_reg_leaderboard.iloc[0]['Model']\n",
-            "print(f'WINNING MULTI-OUTPUT REGRESSOR: {best_model_name}')"
+            "winning_regressor = models_dict[best_model_name]\n",
+            "print(f'WINNING MULTI-OUTPUT REGRESSOR: {best_model_name}')\n",
+            "\n",
+            "# Export Winning Regressor Artifact via joblib for Notebook 03 & Production Deployment\n",
+            "models_dir = 'models'\n",
+            "os.makedirs(models_dir, exist_ok=True)\n",
+            "joblib.dump(winning_regressor, os.path.join(models_dir, 'multi_reg_m2.joblib'))\n",
+            "print(f'Multi-Output Regressor artifact exported successfully to {os.path.abspath(os.path.join(models_dir, \"multi_reg_m2.joblib\"))}')"
         ]
     }
 ]
@@ -253,4 +244,4 @@ with open(nb_path, 'w', encoding='utf-8') as f:
         'nbformat_minor': 2
     }, f, indent=2)
 
-print('Updated 02_environmental_aqi_regression.ipynb with R2 approx 1.00 explanation successfully!')
+print('Updated 02_environmental_aqi_regression.ipynb with joblib export successfully!')
