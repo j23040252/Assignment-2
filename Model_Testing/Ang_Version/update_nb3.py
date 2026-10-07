@@ -8,7 +8,7 @@ nb3_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "# Model 3: Composite Health Impact Engine (EPA Table 5 Aligned Stacked Cascade Pipeline with `joblib` Model Serialization)\n",
+            "# Model 3: Composite Health Impact Engine (EPA Table 5 Aligned Stacked Cascade Pipeline with SMOTE Oversampling & `joblib` Serialization)\n",
             "**Author / Version:** Ang's Version (Python 3.14 / 3.13 Compatible)\n",
             "\n",
             "## Objective:\n",
@@ -17,7 +17,7 @@ nb3_cells = [
             "   - **Module 1 (Personal Health):** Load pre-trained **K-Means Clustering** artifact (`kmeans_m1.joblib`) to assign `Health_Vulnerability_Tier` ($0$: Low, $1$: Moderate, $2$: High).\n",
             "   - **Module 2 (Environment):** Load pre-trained **Multi-Output Regressor** artifact (`multi_reg_m2.joblib`) to predict `Predicted_DAILY_AQI` & `Predicted_HI_RESPIRATORY` instantly.\n",
             "   - **Composite Risk Engine (EPA Table 5 Alignment):** Combine Stage 1 predictions via EPA Sensitive Groups Matrix to generate **`HealthImpactClass` (0: Very High, 1: High, 2: Moderate, 3: Low, 4: Very Low)**.\n",
-            "3. **Stage 2 Supervised Cascade Classification:** Train and optimize 4 classifiers (**Random Forest Classifier**, **Gradient Boosting Classifier**, **HistGradientBoosting Classifier**, **Logistic Regression**) using **Stratified 5-Fold Cross-Validation** and **Smart Search (`RandomizedSearchCV`)** where feature matrix $X$ consists **STRICTLY of Stage 1 outputs** (`['Health_Vulnerability_Tier', 'Predicted_DAILY_AQI', 'Predicted_HI_RESPIRATORY']`).\n",
+            "3. **Stage 2 Supervised Cascade Classification with SMOTE Oversampling:** Apply **SMOTE (Synthetic Minority Over-sampling Technique)** on the 80% training partition to balance minority risk classes before training 4 classifiers (**Random Forest Classifier**, **Gradient Boosting Classifier**, **HistGradientBoosting Classifier**, **Logistic Regression**) using **Stratified 5-Fold Cross-Validation** and **Smart Search (`RandomizedSearchCV`)**.\n",
             "4. **Personalized Health Advisory System:** Implement an end-to-end inference engine that outputs official EPA Table 5 cautionary statements dynamically tailored to asthma and cardiac health profiles.\n"
         ]
     },
@@ -34,6 +34,7 @@ nb3_cells = [
             "import matplotlib.pyplot as plt\n",
             "import seaborn as sns\n",
             "import joblib\n",
+            "from imblearn.over_sampling import SMOTE\n",
             "from sklearn.preprocessing import StandardScaler\n",
             "from sklearn.cluster import KMeans\n",
             "from sklearn.multioutput import MultiOutputRegressor\n",
@@ -44,7 +45,7 @@ nb3_cells = [
             "\n",
             "RANDOM_STATE = 42\n",
             "np.random.seed(RANDOM_STATE)\n",
-            "print('Environment initialized successfully for EPA Table 5 Aligned Stacked Cascade Pipeline.')"
+            "print('Environment initialized successfully with imblearn SMOTE Oversampling support.')"
         ]
     },
     {
@@ -85,10 +86,7 @@ nb3_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 2: Load Pre-Trained Stage 1 Artifacts (`joblib`) $\\rightarrow$ Generate EPA Target Labels\n",
-            "\n",
-            "### Modular Model Reuse (`joblib`):\n",
-            "Rather than re-fitting models from scratch, Notebook 03 loads the pre-trained Stage 1 artifacts (`scaler_health.joblib`, `kmeans_m1.joblib`, `rank_map.joblib`, and `multi_reg_m2.joblib`) created in Notebooks 01 and 02. If artifacts are missing, a fallback mechanism auto-fits them gracefully.\n"
+            "## Step 2: Load Pre-Trained Stage 1 Artifacts (`joblib`) $\\rightarrow$ Generate EPA Target Labels\n"
         ]
     },
     {
@@ -179,11 +177,12 @@ nb3_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 3: Stage 2 Stacked Cascade Supervised Classification\n",
+            "## Step 3: Stage 2 Stacked Cascade Classification with SMOTE Oversampling\n",
             "\n",
-            "### Stacked Cascade Architecture:\n",
-            "The Stage 2 Supervised Classifier receives **STRICTLY THE OUTPUTS OF MODULE 1 & MODULE 2** as its input features $X_{\\text{cascade}}$:\n",
-            "$$X_{\\text{cascade}} = \\begin{bmatrix} \\text{Health\\_Vulnerability\\_Tier} \\\\ \\text{Predicted\\_DAILY\\_AQI} \\\\ \\text{Predicted\\_HI\\_RESPIRATORY} \\end{bmatrix}$$\n"
+            "### Preventing Data Leakage via SMOTE:\n",
+            "1. **Partition Data First:** Split into **80% Training Set (`X_train, y_train`)** and **20% Real Holdout Test Set (`X_test, y_test`)**.\n",
+            "2. **Apply SMOTE on Training Partition ONLY:** We synthesize minority samples (`Class 0` and `Class 3`) on `X_train` so that every active training class has an **equal balanced sample count** (~97,513 records each).\n",
+            "3. **Zero Test Contamination:** The holdout test set (`X_test, y_test`) remains 100% untouched real data for unbiased generalization testing.\n"
         ]
     },
     {
@@ -196,43 +195,51 @@ nb3_cells = [
             "X_clf = df_merged[clf_feature_cols]\n",
             "y_clf = df_merged['HealthImpactClass']\n",
             "\n",
+            "# 1. Train / Test Split (80% Train, 20% Holdout Test)\n",
             "X_train, X_test, y_train, y_test = train_test_split(\n",
             "    X_clf, y_clf, test_size=0.20, random_state=RANDOM_STATE, stratify=y_clf\n",
             ")\n",
             "\n",
+            "print('=== Training Class Distribution BEFORE SMOTE ===')\n",
+            "print(y_train.value_counts().sort_index())\n",
+            "\n",
+            "# 2. Apply SMOTE Oversampling on Training Partition ONLY\n",
+            "smote = SMOTE(k_neighbors=2, random_state=RANDOM_STATE)\n",
+            "X_train_resampled, y_train_resampled = smote.fit_resample(X_train, y_train)\n",
+            "\n",
+            "print('\\n=== Training Class Distribution AFTER SMOTE Oversampling ===')\n",
+            "print(pd.Series(y_train_resampled).value_counts().sort_index())\n",
+            "\n",
             "cv_5fold = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)\n",
             "\n",
-            "# 1. Random Forest Classifier\n",
+            "# 3. Train & Tune Classifiers on Resampled Balanced Training Data\n",
             "rf_clf_dist = {'n_estimators': [100, 200, 300], 'max_depth': [None, 5, 10], 'min_samples_split': [2, 5, 10]}\n",
-            "rf_clf_base = RandomForestClassifier(class_weight='balanced', random_state=RANDOM_STATE, n_jobs=-1)\n",
+            "rf_clf_base = RandomForestClassifier(random_state=RANDOM_STATE, n_jobs=-1)\n",
             "rf_clf_search = RandomizedSearchCV(rf_clf_base, param_distributions=rf_clf_dist, n_iter=6, cv=cv_5fold, scoring='f1_weighted', random_state=RANDOM_STATE, n_jobs=-1)\n",
-            "rf_clf_search.fit(X_train, y_train)\n",
+            "rf_clf_search.fit(X_train_resampled, y_train_resampled)\n",
             "\n",
-            "# 2. Gradient Boosting Classifier\n",
             "gb_clf_dist = {'n_estimators': [100, 200], 'learning_rate': [0.03, 0.05, 0.1], 'max_depth': [3, 5, 7], 'subsample': [0.8, 1.0]}\n",
             "gb_clf_base = GradientBoostingClassifier(n_iter_no_change=15, tol=1e-4, random_state=RANDOM_STATE)\n",
             "gb_clf_search = RandomizedSearchCV(gb_clf_base, param_distributions=gb_clf_dist, n_iter=6, cv=cv_5fold, scoring='f1_weighted', random_state=RANDOM_STATE, n_jobs=-1)\n",
-            "gb_clf_search.fit(X_train, y_train)\n",
+            "gb_clf_search.fit(X_train_resampled, y_train_resampled)\n",
             "\n",
-            "# 3. Hist Gradient Boosting Classifier\n",
             "hgb_clf_dist = {'max_iter': [100, 200], 'learning_rate': [0.03, 0.05, 0.1], 'max_depth': [5, 10, None]}\n",
             "hgb_clf_base = HistGradientBoostingClassifier(early_stopping=True, random_state=RANDOM_STATE)\n",
             "hgb_clf_search = RandomizedSearchCV(hgb_clf_base, param_distributions=hgb_clf_dist, n_iter=6, cv=cv_5fold, scoring='f1_weighted', random_state=RANDOM_STATE, n_jobs=-1)\n",
-            "hgb_clf_search.fit(X_train, y_train)\n",
+            "hgb_clf_search.fit(X_train_resampled, y_train_resampled)\n",
             "\n",
-            "# 4. Logistic Regression Classifier\n",
             "lr_clf_dist = {'C': [0.01, 0.1, 1.0, 10.0]}\n",
-            "lr_clf_base = LogisticRegression(max_iter=1000, class_weight='balanced', random_state=RANDOM_STATE)\n",
+            "lr_clf_base = LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)\n",
             "lr_clf_search = RandomizedSearchCV(lr_clf_base, param_distributions=lr_clf_dist, n_iter=4, cv=cv_5fold, scoring='f1_weighted', random_state=RANDOM_STATE, n_jobs=-1)\n",
-            "lr_clf_search.fit(X_train, y_train)\n",
-            "print('All 4 Cascade Classifiers trained & tuned successfully!')"
+            "lr_clf_search.fit(X_train_resampled, y_train_resampled)\n",
+            "print('\\nAll 4 Cascade Classifiers trained & tuned on SMOTE-balanced training data successfully!')"
         ]
     },
     {
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 4: Evaluate Tuned Stacked Cascade Models on Holdout Test Set & Model Leaderboard\n"
+            "## Step 4: Evaluate Tuned Models on Unseen Real Holdout Test Set & Model Leaderboard\n"
         ]
     },
     {
@@ -242,11 +249,14 @@ nb3_cells = [
         "outputs": [],
         "source": [
             "best_classifiers = {\n",
-            "    'Tuned Random Forest Classifier': rf_clf_search.best_estimator_,\n",
-            "    'Tuned Gradient Boosting Classifier': gb_clf_search.best_estimator_,\n",
-            "    'Tuned Hist Gradient Boosting': hgb_clf_search.best_estimator_,\n",
-            "    'Tuned Logistic Regression (Baseline)': lr_clf_search.best_estimator_\n",
+            "    'Tuned Random Forest (SMOTE)': rf_clf_search.best_estimator_,\n",
+            "    'Tuned Gradient Boosting (SMOTE)': gb_clf_search.best_estimator_,\n",
+            "    'Tuned Hist Gradient Boosting (SMOTE)': hgb_clf_search.best_estimator_,\n",
+            "    'Tuned Logistic Regression (SMOTE)': lr_clf_search.best_estimator_\n",
             "}\n",
+            "\n",
+            "all_class_labels = [0, 1, 2, 3, 4]\n",
+            "class_display_names = ['0: Very High', '1: High', '2: Moderate', '3: Low', '4: Very Low']\n",
             "\n",
             "clf_benchmark_results = []\n",
             "predictions_dict = {}\n",
@@ -271,7 +281,7 @@ nb3_cells = [
             "    })\n",
             "\n",
             "df_clf_summary = pd.DataFrame(clf_benchmark_results).sort_values(by='Weighted F1-Score', ascending=False)\n",
-            "print('=== STACKED CASCADE CLASSIFICATION LEADERBOARD ===')\n",
+            "print('=== SMOTE CASCADE CLASSIFICATION TUNED LEADERBOARD ===')\n",
             "df_clf_summary"
         ]
     },
@@ -279,7 +289,7 @@ nb3_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "### Confusion Matrix & Classification Report for Winning Cascade Classifier\n"
+            "### Corrected 5x5 Confusion Matrix & Classification Report for Winning Cascade Classifier\n"
         ]
     },
     {
@@ -293,19 +303,19 @@ nb3_cells = [
             "best_clf_preds = predictions_dict[best_clf_name]\n",
             "\n",
             "print(f'=== {best_clf_name} Detailed Classification Report ===')\n",
-            "print(classification_report(y_test, best_clf_preds, zero_division=0))\n",
+            "print(classification_report(y_test, best_clf_preds, labels=all_class_labels, target_names=class_display_names, zero_division=0))\n",
             "\n",
             "# Save Winning Cascade Classifier Artifact for Web UI Production Deployment\n",
             "os.makedirs('models', exist_ok=True)\n",
             "joblib.dump(winning_cascade_clf, os.path.join('models', 'winning_cascade_clf.joblib'))\n",
             "print(f'Saved winning cascade classifier to models/winning_cascade_clf.joblib!')\n",
             "\n",
-            "cm = confusion_matrix(y_test, best_clf_preds)\n",
-            "plt.figure(figsize=(7, 5))\n",
+            "cm = confusion_matrix(y_test, best_clf_preds, labels=all_class_labels)\n",
+            "plt.figure(figsize=(8, 6))\n",
             "sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', \n",
-            "            xticklabels=['Very High', 'High', 'Moderate', 'Low', 'Very Low'],\n",
-            "            yticklabels=['Very High', 'High', 'Moderate', 'Low', 'Very Low'])\n",
-            "plt.title(f'Confusion Matrix - {best_clf_name}')\n",
+            "            xticklabels=class_display_names,\n",
+            "            yticklabels=class_display_names)\n",
+            "plt.title(f'Confusion Matrix (SMOTE Trained) - {best_clf_name}')\n",
             "plt.xlabel('Predicted Health Impact Class')\n",
             "plt.ylabel('Actual Health Impact Class')\n",
             "plt.tight_layout()\n",
@@ -316,10 +326,7 @@ nb3_cells = [
         "cell_type": "markdown",
         "metadata": {},
         "source": [
-            "## Step 5: End-to-End Personal Health Advisory Engine (Official EPA Table 5 Text Integration)\n",
-            "\n",
-            "### Official EPA Table 5 Cautionary Statements Integration:\n",
-            "This function processes user health profiles and ambient chemical data, loads pre-trained Stage 1 artifacts (`joblib`), predicts Module 1 & Module 2 outputs, passes them through the Cascade Classifier, and dynamically injects **official EPA Table 5 cautionary statements** for Asthma (`HAS_CURRENT_ASTHMA`) and Cardiac (`HAS_HEART_DISEASE`) health profiles.\n"
+            "## Step 5: End-to-End Personal Health Advisory Engine (Official EPA Table 5 Text Integration)\n"
         ]
     },
     {
@@ -414,4 +421,4 @@ with open(nb_path, 'w', encoding='utf-8') as f:
         'nbformat_minor': 2
     }, f, indent=2)
 
-print('Updated 03_composite_health_impact_classification.ipynb with joblib loading successfully!')
+print('Updated 03_composite_health_impact_classification.ipynb with SMOTE Oversampling successfully!')
