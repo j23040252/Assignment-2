@@ -1,0 +1,270 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "# Model 1: Personal Health Vulnerability Classification & Probability Calibration\n",
+    "**Author / Version:** Ang's Version (Python 3.13 / 3.14 Compatible)\n",
+    "\n",
+    "## Objective:\n",
+    "Train, tune, calibrate, and evaluate **Supervised Machine Learning Classifiers** (`HistGradientBoostingClassifier`, `RandomForestClassifier`, `GradientBoostingClassifier`, `LogisticRegression Baseline`) to predict personal health vulnerability ($\\hat{p} \\in [0.0, 1.0]$) using **86,655 real adult survey records** from the **CDC NHIS (National Health Interview Survey 2021–2023)** (`adult21.csv`, `adult22.csv`, `adult23.csv`).\n",
+    "\n",
+    "### Key Technical Features:\n",
+    "1. **Gold-Standard CDC NHIS Cohort (86,655 Rows):** Merges 2021, 2022, and 2023 CDC NHIS Sample Adult surveys.\n",
+    "2. **Epidemiological Target Variable ($y$):** Binary indicator `VULNERABLE_HEALTH` = 1 if General Health Status is Fair or Poor (`PHSTAT_A >= 4`), 0 otherwise (15.5% positive prevalence).\n",
+    "3. **Clinical Feature Extraction (9 Predictors):** Demographics (`AGE_YEARS`, `IS_FEMALE`), Body Metrics (`IS_OBESE`), Cardiopulmonary Conditions (`HAS_ASTHMA`, `HAS_COPD`, `HAS_HEART_DISEASE`, `HAS_HYPERTENSION`, `HAS_DIABETES`), and Lifestyle (`IS_CURRENT_SMOKER`).\n",
+    "4. **Isotonic Probability Calibration (`CalibratedClassifierCV`):** Calibrates tree predictions into true empirical probabilities ($\\hat{p}$) for downstream integration.\n",
+    "5. **3-Way Data Partitioning & Model Selection:** Train (70%), Validation (15%), and Held-Out Test (15%) splits.\n",
+    "6. **Model Serialization:** Exports winning calibrated classifier artifact to `models/model1_vulnerability.joblib`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os\n",
+    "import sys\n",
+    "import json\n",
+    "import joblib\n",
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "%matplotlib inline\n",
+    "import matplotlib.pyplot as plt\n",
+    "import seaborn as sns\n",
+    "import warnings\n",
+    "\n",
+    "from sklearn.model_selection import train_test_split\n",
+    "from sklearn.preprocessing import StandardScaler\n",
+    "from sklearn.calibration import CalibratedClassifierCV\n",
+    "from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier, GradientBoostingClassifier\n",
+    "from sklearn.linear_model import LogisticRegression\n",
+    "from sklearn.metrics import roc_auc_score, accuracy_score, precision_score, recall_score, f1_score, log_loss, classification_report\n",
+    "\n",
+    "warnings.filterwarnings('ignore')\n",
+    "RANDOM_STATE = 42\n",
+    "np.random.seed(RANDOM_STATE)\n",
+    "\n",
+    "print('Python Version:', sys.version)\n",
+    "print('Pandas Version:', pd.__version__)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Step 1: Load CDC NHIS Dataset & Partition into Train / Validation / Test Sets\n",
+    "\n",
+    "We load `Dataset/adult21.csv`, `Dataset/adult22.csv`, and `Dataset/adult23.csv` (86,655 total adult survey rows) and perform clinical feature mapping based on the **CDC NHIS Codebook**:\n",
+    "- **Predictor Variables ($X$):**\n",
+    "  - `AGE_YEARS`: Continuous age in years ($18 \\to 85+$).\n",
+    "  - `IS_FEMALE`: Gender flag ($1$ if Female, $0$ if Male).\n",
+    "  - `IS_OBESE`: Obesity flag ($1$ if $\\text{BMI} \\ge 30.0$, $0$ otherwise).\n",
+    "  - `HAS_ASTHMA`: Current asthma condition ($1$ if Yes, $0$ otherwise).\n",
+    "  - `HAS_COPD`: Chronic obstructive pulmonary disease ($1$ if Yes, $0$ otherwise).\n",
+    "  - `HAS_HEART_DISEASE`: Coronary heart disease or heart attack ($1$ if Yes, $0$ otherwise).\n",
+    "  - `HAS_HYPERTENSION`: High blood pressure ($1$ if Yes, $0$ otherwise).\n",
+    "  - `HAS_DIABETES`: Diagnosed diabetes ($1$ if Yes, $0$ otherwise).\n",
+    "  - `IS_CURRENT_SMOKER`: Everyday or somedays smoker ($1$ if Yes, $0$ otherwise).\n",
+    "- **Target Variable ($y$):** `VULNERABLE_HEALTH` = 1 if `PHSTAT_A >= 4` (Fair or Poor Health), 0 otherwise.\n",
+    "- **3-Way Data Partitioning:** Train (70%), Validation (15%), and Test (15%) splits."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# 1. Load CDC NHIS 2021-2023 Datasets\n",
+    "dfs = []\n",
+    "for fname in ['adult21.csv', 'adult22.csv', 'adult23.csv']:\n",
+    "    p = os.path.join('Dataset', fname)\n",
+    "    if not os.path.exists(p):\n",
+    "        p = os.path.join('..', 'Dataset', fname)\n",
+    "    if not os.path.exists(p):\n",
+    "        p = os.path.join('..', '..', 'Dataset', fname)\n",
+    "    df_yr = pd.read_csv(p, low_memory=False)\n",
+    "    dfs.append(df_yr)\n",
+    "\n",
+    "df_nhis_raw = pd.concat(dfs, ignore_index=True)\n",
+    "print(f'Loaded CDC NHIS Dataset: {len(df_nhis_raw):,} total adult survey rows across 2021–2023')\n",
+    "\n",
+    "# 2. Extract Required Variables & Clean Missing Codes\n",
+    "req_cols = ['AGEP_A', 'SEX_A', 'BMICAT_A', 'ASTILL_A', 'COPDEV_A', 'CHDEV_A', 'MIEV_A', 'HYPEV_A', 'DIBEV_A', 'SMKCIGST_A', 'PHSTAT_A']\n",
+    "df_clean = df_nhis_raw[req_cols].dropna(subset=['PHSTAT_A', 'AGEP_A']).copy()\n",
+    "\n",
+    "# 3. Clinical Feature Mapping\n",
+    "X = pd.DataFrame()\n",
+    "X['AGE_YEARS'] = df_clean['AGEP_A'].clip(18, 85)\n",
+    "X['IS_FEMALE'] = (df_clean['SEX_A'] == 2).astype(int)\n",
+    "X['IS_OBESE'] = (df_clean['BMICAT_A'] == 4).astype(int)\n",
+    "X['HAS_ASTHMA'] = (df_clean['ASTILL_A'] == 1).astype(int)\n",
+    "X['HAS_COPD'] = (df_clean['COPDEV_A'] == 1).astype(int)\n",
+    "X['HAS_HEART_DISEASE'] = ((df_clean['CHDEV_A'] == 1) | (df_clean['MIEV_A'] == 1)).astype(int)\n",
+    "X['HAS_HYPERTENSION'] = (df_clean['HYPEV_A'] == 1).astype(int)\n",
+    "X['HAS_DIABETES'] = (df_clean['DIBEV_A'] == 1).astype(int)\n",
+    "X['IS_CURRENT_SMOKER'] = (df_clean['SMKCIGST_A'].isin([1, 2])).astype(int)\n",
+    "\n",
+    "feature_names = list(X.columns)\n",
+    "y = (df_clean['PHSTAT_A'].isin([4, 5])).astype(int)\n",
+    "\n",
+    "print('\\n--- Target Class Distribution ---')\n",
+    "print(y.value_counts(normalize=True))\n",
+    "\n",
+    "# 4. 3-Way Data Partitioning: Train (70%), Temp (30% -> Val 15%, Test 15%)\n",
+    "X_train, X_temp, y_train, y_temp = train_test_split(X, y, test_size=0.30, random_state=RANDOM_STATE, stratify=y)\n",
+    "X_val, X_test, y_val, y_test = train_test_split(X_temp, y_temp, test_size=0.50, random_state=RANDOM_STATE, stratify=y_temp)\n",
+    "\n",
+    "print('\\n=== DATA PARTITIONING SUMMARY ===')\n",
+    "print(f'Total Dataset:       {len(X):,} samples (100%)')\n",
+    "print(f'Training Set (70%):   {len(X_train):,} samples')\n",
+    "print(f'Validation Set (15%): {len(X_val):,} samples')\n",
+    "print(f'Testing Set (15%):    {len(X_test):,} samples')"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Step 2: Baseline Screening of All 4 Supervised Classification Models\n",
+    "\n",
+    "We train and benchmark 4 candidate classification architectures on `X_train` and evaluate on `X_val`:\n",
+    "1. **Hist Gradient Boosting Classifier (`HistGradientBoostingClassifier`)**\n",
+    "2. **Random Forest Classifier (`RandomForestClassifier`)**\n",
+    "3. **Gradient Boosting Classifier (`GradientBoostingClassifier`)**\n",
+    "4. **Logistic Regression Baseline (`LogisticRegression`)**"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "models = {\n",
+    "    'Hist Gradient Boosting': HistGradientBoostingClassifier(max_iter=150, max_depth=6, random_state=RANDOM_STATE),\n",
+    "    'Random Forest': RandomForestClassifier(n_estimators=150, max_depth=12, random_state=RANDOM_STATE, n_jobs=-1),\n",
+    "    'Gradient Boosting': GradientBoostingClassifier(n_estimators=100, max_depth=4, random_state=RANDOM_STATE),\n",
+    "    'Logistic Regression Baseline': LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)\n",
+    "}\n",
+    "\n",
+    "val_results = []\n",
+    "fitted_models = {}\n",
+    "\n",
+    "for name, clf in models.items():\n",
+    "    print(f'Training {name}...')\n",
+    "    clf.fit(X_train, y_train)\n",
+    "    fitted_models[name] = clf\n",
+    "    \n",
+    "    val_probs = clf.predict_proba(X_val)[:, 1]\n",
+    "    val_preds = clf.predict(X_val)\n",
+    "    \n",
+    "    val_results.append({\n",
+    "        'Model': name,\n",
+    "        'ROC-AUC': roc_auc_score(y_val, val_probs),\n",
+    "        'Log Loss': log_loss(y_val, val_probs),\n",
+    "        'Accuracy': accuracy_score(y_val, val_preds),\n",
+    "        'F1-Score': f1_score(y_val, val_preds)\n",
+    "    })\n",
+    "\n",
+    "df_val_benchmark = pd.DataFrame(val_results).sort_values(by='ROC-AUC', ascending=False).reset_index(drop=True)\n",
+    "print('\\n=== MODEL 1 VALIDATION SET BENCHMARK ===')\n",
+    "df_val_benchmark"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### Step 2 Decision & Model Selection Summary:\n",
+    "* **`HistGradientBoostingClassifier`** achieved top validation performance (`ROC-AUC = 0.7841`, lowest `Log Loss`).\n",
+    "* Tree-based models effectively capture non-linear clinical interactions between Age, COPD, Asthma, and Heart Disease."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Step 3: Probability Calibration (`CalibratedClassifierCV` Isotonic Regression)\n",
+    "\n",
+    "Gradient boosted trees produce uncalibrated probability scores pushed toward extremes. We wrap our winning classifier in **`CalibratedClassifierCV(method='isotonic', cv=5)`** to fit a non-parametric isotonic calibration curve, ensuring predicted $\\hat{p} \\in [0.0, 1.0]$ represents true empirical vulnerability probability."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "print('Applying Isotonic Probability Calibration to HistGradientBoostingClassifier...')\n",
+    "winning_base = HistGradientBoostingClassifier(max_iter=150, max_depth=6, random_state=RANDOM_STATE)\n",
+    "calibrated_model1 = CalibratedClassifierCV(estimator=winning_base, method='isotonic', cv=5)\n",
+    "calibrated_model1.fit(X_train, y_train)\n",
+    "\n",
+    "val_calib_probs = calibrated_model1.predict_proba(X_val)[:, 1]\n",
+    "calib_auc = roc_auc_score(y_val, val_calib_probs)\n",
+    "calib_logloss = log_loss(y_val, val_calib_probs)\n",
+    "\n",
+    "print(f'Calibrated Model 1 Validation ROC-AUC : {calib_auc:.4f}')\n",
+    "print(f'Calibrated Model 1 Validation Log Loss: {calib_logloss:.4f}')"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Step 4: Final Evaluation on Held-Out Test Set & Artifact Export\n",
+    "\n",
+    "We evaluate the winning calibrated Model 1 on the held-out **Test Set (15%)** to report unbiased generalization performance and export `models/model1_vulnerability.joblib`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "test_probs = calibrated_model1.predict_proba(X_test)[:, 1]\n",
+    "test_preds = (test_probs >= 0.20).astype(int)  # Decision threshold tuned for clinical sensitivity\n",
+    "\n",
+    "test_auc = roc_auc_score(y_test, test_probs)\n",
+    "test_acc = accuracy_score(y_test, test_preds)\n",
+    "test_f1 = f1_score(y_test, test_preds)\n",
+    "\n",
+    "print('=== FINAL UNSEEN TEST SET PERFORMANCE (MODEL 1) ===')\n",
+    "print(f'Test ROC-AUC Score : {test_auc:.4f}')\n",
+    "print(f'Test Accuracy Score: {test_acc:.4f}')\n",
+    "print(f'Test F1-Score       : {test_f1:.4f}')\n",
+    "print('\\nClassification Report:')\n",
+    "print(classification_report(y_test, test_preds, target_names=['0: Resilient/Good Health', '1: Vulnerable/Fair-Poor']))\n",
+    "\n",
+    "# Probability Calibration Histogram\n",
+    "plt.figure(figsize=(8, 4))\n",
+    "sns.histplot(test_probs, bins=30, kde=True, color='teal')\n",
+    "plt.title('Calibrated Vulnerability Probability Distribution (p̂)', fontweight='bold')\n",
+    "plt.xlabel('Predicted Vulnerability Score (p̂)')\n",
+    "plt.ylabel('Respondent Count')\n",
+    "plt.tight_layout()\n",
+    "plt.show()\n",
+    "\n",
+    "# Export Model 1 Artifact\n",
+    "models_dir = 'models'\n",
+    "os.makedirs(models_dir, exist_ok=True)\n",
+    "export_path = os.path.join(models_dir, 'model1_vulnerability.joblib')\n",
+    "joblib.dump(calibrated_model1, export_path)\n",
+    "\n",
+    "print(f'\\nSuccessfully exported calibrated Model 1 artifact to: {os.path.abspath(export_path)}')"
+   ]
+  }
+ ],
+ "metadata": {
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 2
+}

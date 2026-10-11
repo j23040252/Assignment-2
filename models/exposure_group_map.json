@@ -1,0 +1,30 @@
+{
+  "0": {
+    "Zone_Name": "Group 0: Green Zone (Low Dual-Risk)",
+    "Mean_Vulnerability_pHat": 0.1793,
+    "Mean_Predicted_AQI": 86.8,
+    "Mean_Interaction_Index": 15.42,
+    "Health_Suggestion": "Air quality is clean and personal vulnerability is low. Ideal conditions for outdoor physical exercise."
+  },
+  "2": {
+    "Zone_Name": "Group 1: Yellow Zone (Environmental Warning)",
+    "Mean_Vulnerability_pHat": 0.1872,
+    "Mean_Predicted_AQI": 170.6,
+    "Mean_Interaction_Index": 31.53,
+    "Health_Suggestion": "Air pollution is elevated, but baseline health is strong. Avoid prolonged heavy exercise near high-traffic corridors."
+  },
+  "3": {
+    "Zone_Name": "Group 2: Orange Zone (Personal Sensitivity Advisory)",
+    "Mean_Vulnerability_pHat": 0.444,
+    "Mean_Predicted_AQI": 88.6,
+    "Mean_Interaction_Index": 39.09,
+    "Health_Suggestion": "Elevated sensitivity due to underlying health profile. Reduce strenuous outdoor exertion; monitor respiratory symptoms."
+  },
+  "1": {
+    "Zone_Name": "Group 3: Red Zone (Severe Dual-Risk Danger)",
+    "Mean_Vulnerability_pHat": 0.4603,
+    "Mean_Predicted_AQI": 175.8,
+    "Mean_Interaction_Index": 79.91,
+    "Health_Suggestion": "CRITICAL DANGER: High health vulnerability combined with hazardous air. Stay indoors, keep medication/inhaler ready, and run HEPA air purifiers."
+  }
+}
