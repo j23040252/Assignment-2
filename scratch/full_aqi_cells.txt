@@ -1,0 +1,321 @@
+*** CELL 0 (markdown) ***
+# Personal Health Advisory System — Multi-Pollutant Air Quality & EPA AQI Processing (2021–2023)
+
+This notebook processes the multi-year EPA Ambient Air Quality dataset (`2021_2023_AIR_QUALITY.csv`) across **California, Illinois, New York, and Texas** for **2021–2023** (20.7 Million hourly records).
+
+### Target Criteria Pollutants Covered (5 Pollutants):
+1. **Nitrogen Dioxide ($\text{NO}_2$):** Daily Mean & Peak Concentrations ($\text{ppb}$).
+2. **Ground-Level Ozone ($O_3$):** Daily Mean & Peak Concentrations ($\text{ppm}$).
+3. **Fine Particulate Matter ($\text{PM}_{2.5}$):** Daily Mean & Peak Concentrations ($\mu\text{g/m}^3$).
+4. **Coarse Particulate Matter ($\text{PM}_{10}$):** Daily Mean & Peak Concentrations ($\mu\text{g/m}^3$).
+5. **Sulfur Dioxide ($\text{SO}_2$):** Daily Mean & Peak Concentrations ($\text{ppb}$).
+
+### Derived Target Metric:
+- **Composite EPA Daily AQI ($0 \to 500$):** Official EPA maximum sub-index score across criteria pollutants.
+
+### Notebook Workflow Pipeline:
+1. **Step 1:** Environment Setup & Library Imports
+2. **Step 2:** Memory-Efficient Chunked Data Loading & Inspection
+3. **Step 3:** Exact Duplicate Removal, Data Cleaning & 3.0*IQR Outlier Capping
+4. **Step 4:** State Daily Mean & Peak Concentration Feature Aggregation
+5. **Step 5:** Composite EPA Daily AQI Calculation & Risk Alerts
+6. **Step 6:** Visualizations (Multi-Pollutant Trajectories & AQI Trend Profiles)
+7. **Step 7:** Export Processed Multi-Pollutant AQI Dataset
+============================================================
+
+*** CELL 1 (markdown) ***
+## Step 1: Environment Setup & Library Imports
+
+We initialize the Python data science stack (`pandas`, `numpy`, `matplotlib`, `seaborn`) and configure display settings.
+============================================================
+
+*** CELL 2 (code) ***
+import os
+import sys
+import pandas as pd
+import numpy as np
+%matplotlib inline
+import matplotlib.pyplot as plt
+import seaborn as sns
+import warnings
+
+warnings.filterwarnings('ignore')
+
+print('Python Version:', sys.version)
+print('Pandas Version:', pd.__version__)
+============================================================
+
+*** CELL 3 (markdown) ***
+## Step 2: Memory-Efficient Chunked Data Loading & Initial Quality Inspection
+
+We load `Dataset/2021_2023_AIR_QUALITY.csv` (1.80 GB, 20.7 Million hourly records) in chunks (`chunksize=500,000`) filtering strictly for California, Illinois, New York, and Texas.
+============================================================
+
+*** CELL 4 (code) ***
+CSV_PATH = os.path.join('Dataset', '2021_2023_AIR_QUALITY.csv')
+print(f'Loading 1.80 GB dataset from: {CSV_PATH}')
+
+chunks = []
+target_states = ['California', 'Illinois', 'New York', 'Texas']
+
+for chunk in pd.read_csv(CSV_PATH, chunksize=500000):
+    mask = chunk['State Name'].isin(target_states)
+    filtered_chunk = chunk[mask]
+    chunks.append(filtered_chunk)
+
+df_raw = pd.concat(chunks, ignore_index=True)
+print(f'Successfully loaded target dataset shape: {df_raw.shape[0]:,} rows, {df_raw.shape[1]} columns')
+print('\n--- Records per Target State ---')
+print(df_raw['State Name'].value_counts())
+
+print('\n--- 5 Criteria Pollutants Covered ---')
+print(df_raw['Parameter Name'].value_counts())
+df_raw.head()
+============================================================
+
+*** CELL 5 (markdown) ***
+## Step 3: Exact Duplicate Removal, Data Cleaning & 3.0*IQR Outlier Capping
+
+We perform systematic cleaning on hourly monitor measurements:
+1. **Exact Duplicate Removal:** Check and drop repeated monitor records.
+2. **Column Standardisation:** Rename variables to clean UPPERCASE identifiers (`STATE`, `COUNTY`, `DATE`, `TIME`, `POLLUTANT`, `CONCENTRATION`, `UNIT`).
+3. **Sensor Baseline Clipping:** Clip negative concentration values ($< 0.0$) to $0.0$.
+4. **Outlier Capping ($3.0 \times \text{IQR}$):** Cap extreme concentration spikes per pollutant and visualize before/after distributions using side-by-side boxplots.
+============================================================
+
+*** CELL 6 (code) ***
+# 1. Check & drop exact duplicate rows
+n_duplicates = df_raw.duplicated().sum()
+print(f'Number of exact duplicate rows found in 2021-2023 data: {n_duplicates:,}')
+if n_duplicates > 0:
+    df_filtered = df_raw.drop_duplicates().reset_index(drop=True)
+    print(f'Duplicates dropped. Updated shape: {df_filtered.shape[0]:,} rows')
+else:
+    df_filtered = df_raw.copy()
+    print('No duplicate rows found.')
+
+# 2. Rename & standardize columns
+df_filtered.rename(columns={
+    'State Name': 'STATE',
+    'County Name': 'COUNTY',
+    'Date Local': 'DATE',
+    'Time Local': 'TIME',
+    'Parameter Name': 'POLLUTANT',
+    'Sample Measurement': 'CONCENTRATION',
+    'Units of Measure': 'UNIT'
+}, inplace=True)
+
+df_clean = df_filtered.dropna(subset=['CONCENTRATION', 'DATE']).copy()
+df_clean['DATE'] = pd.to_datetime(df_clean['DATE'], errors='coerce')
+df_clean['CONCENTRATION'] = df_clean['CONCENTRATION'].clip(lower=0.0)
+
+# Map Pollutant Names
+POLLUTANT_MAP = {
+    'Nitrogen dioxide (NO2)': 'NO2',
+    'Ozone': 'Ozone',
+    'PM2.5 - Local Conditions': 'PM25',
+    'PM10 Total 0-10um STP': 'PM10',
+    'Sulfur dioxide': 'SO2'
+}
+df_clean['POLLUTANT'] = df_clean['POLLUTANT'].map(POLLUTANT_MAP).fillna(df_clean['POLLUTANT'])
+
+# 3. Outlier Capping (3.0 * IQR per pollutant)
+df_clean['CONCENTRATION_CLEAN'] = df_clean['CONCENTRATION'].copy()
+for pollutant in df_clean['POLLUTANT'].unique():
+    mask = df_clean['POLLUTANT'] == pollutant
+    vals = df_clean.loc[mask, 'CONCENTRATION']
+    q1 = vals.quantile(0.25)
+    q3 = vals.quantile(0.75)
+    iqr = q3 - q1
+    upper = q3 + 3.0 * iqr
+    df_clean.loc[mask, 'CONCENTRATION_CLEAN'] = vals.clip(lower=0.0, upper=upper)
+
+print('CONCENTRATION_CLEAN created successfully.')
+
+# 4. Side-by-Side Outlier Boxplot Visualization
+sample_pollutants = [p for p in ['Ozone', 'PM25', 'PM10', 'NO2', 'SO2'] if p in df_clean['POLLUTANT'].unique()][:3]
+df_sample = df_clean[df_clean['POLLUTANT'].isin(sample_pollutants)].copy()
+
+sns.set_theme(style='whitegrid', palette='muted')
+fig, axes = plt.subplots(1, 2, figsize=(16, 6))
+
+sns.boxplot(
+    data=df_sample, x='CONCENTRATION', y='POLLUTANT', ax=axes[0],
+    palette='Blues_d', fliersize=3
+)
+axes[0].set_title('1. Raw Pollutant Concentrations (Right-Skewed Tail)', fontsize=13, fontweight='bold')
+axes[0].set_xlabel('Concentration')
+axes[0].set_ylabel('Pollutant Name')
+
+target_p = sample_pollutants[0]
+t_vals = df_clean[df_clean['POLLUTANT'] == target_p]['CONCENTRATION']
+q1_f, q3_f = t_vals.quantile(0.25), t_vals.quantile(0.75)
+iqr_f = q3_f - q1_f
+mild_bound = q3_f + 1.5 * iqr_f
+extreme_bound = q3_f + 3.0 * iqr_f
+axes[0].axvline(x=mild_bound, color='orange', linestyle='--', linewidth=2, label=f'1.5*IQR Mild Bound ({mild_bound:.3f})')
+axes[0].axvline(x=extreme_bound, color='red', linestyle='-', linewidth=2, label=f'3.0*IQR Extreme Bound ({extreme_bound:.3f})')
+axes[0].legend(loc='upper right', fontsize=10)
+
+sns.boxplot(
+    data=df_sample, x='CONCENTRATION_CLEAN', y='POLLUTANT', ax=axes[1],
+    palette='Greens_d', fliersize=3
+)
+axes[1].set_title('2. Cleaned Concentrations (After 3.0*IQR Capping)', fontsize=13, fontweight='bold')
+axes[1].set_xlabel('Capped Concentration')
+axes[1].set_ylabel('')
+
+plt.tight_layout()
+plt.show()
+============================================================
+
+*** CELL 7 (markdown) ***
+## Step 4: State Daily Mean & Peak Concentration Feature Aggregation
+
+We aggregate hourly measurements by `STATE` and `DATE` to extract both **Daily Mean Concentrations** AND **Daily Peak Max Concentrations** across all 5 criteria pollutants:
+- **Mean Features:** `NO2_CONC_PPB`, `OZONE_CONC_PPM`, `SO2_CONC_PPB`, `PM25_CONC_UGM3`, `PM10_CONC_UGM3`
+- **Peak Features:** `NO2_MAX_PPB`, `OZONE_MAX_PPM`, `SO2_MAX_PPB`, `PM25_MAX_UGM3`, `PM10_MAX_UGM3`
+============================================================
+
+*** CELL 8 (code) ***
+# Aggregate Daily Mean and Peak Concentration per State, Date, Pollutant
+df_daily = df_clean.groupby(['STATE', 'DATE', 'POLLUTANT']).agg({
+    'CONCENTRATION_CLEAN': ['mean', 'max']
+}).reset_index()
+
+df_daily.columns = ['STATE', 'DATE', 'POLLUTANT', 'MEAN_CONC', 'MAX_CONC']
+
+# Pivot Daily Mean Concentrations
+df_piv_mean = df_daily.pivot(index=['STATE', 'DATE'], columns='POLLUTANT', values='MEAN_CONC').reset_index()
+df_piv_mean.columns.name = None
+df_piv_mean.rename(columns={
+    'NO2': 'NO2_CONC_PPB',
+    'Ozone': 'OZONE_CONC_PPM',
+    'PM25': 'PM25_CONC_UGM3',
+    'PM10': 'PM10_CONC_UGM3',
+    'SO2': 'SO2_CONC_PPB'
+}, inplace=True)
+
+# Pivot Daily Peak Max Concentrations
+df_piv_max = df_daily.pivot(index=['STATE', 'DATE'], columns='POLLUTANT', values='MAX_CONC').reset_index()
+df_piv_max.columns.name = None
+df_piv_max.rename(columns={
+    'NO2': 'NO2_MAX_PPB',
+    'Ozone': 'OZONE_MAX_PPM',
+    'PM25': 'PM25_MAX_UGM3',
+    'PM10': 'PM10_MAX_UGM3',
+    'SO2': 'SO2_MAX_PPB'
+}, inplace=True)
+
+# Merge Pivoted Features
+df_final_aqi = pd.merge(df_piv_mean, df_piv_max, on=['STATE', 'DATE'], how='left')
+df_final_aqi = df_final_aqi.sort_values(['STATE', 'DATE']).reset_index(drop=True)
+
+# Temporal Forward & Backward Fill per State
+all_num_cols = [c for c in df_final_aqi.columns if c not in ['STATE', 'DATE']]
+for col in all_num_cols:
+    df_final_aqi[col] = df_final_aqi.groupby('STATE')[col].ffill().bfill()
+
+print(f'Pivoted Daily State Dataset Shape: {df_final_aqi.shape[0]:,} rows, {df_final_aqi.shape[1]} columns')
+df_final_aqi.head()
+============================================================
+
+*** CELL 9 (markdown) ***
+## Step 5: Composite EPA Daily AQI Calculation & Risk Alerts
+
+We calculate official EPA sub-indices for criteria pollutants and derive composite **`DAILY_AQI`** ($0 \to 500$) and categorical health alerts.
+============================================================
+
+*** CELL 10 (code) ***
+# Calculate EPA AQI Sub-Indices
+def calc_ozone_aqi(ppm):
+    if ppm <= 0.054: return (50/0.054) * ppm
+    elif ppm <= 0.070: return 51 + ((100-51)/(0.070-0.055)) * (ppm - 0.055)
+    elif ppm <= 0.085: return 101 + ((150-101)/(0.085-0.071)) * (ppm - 0.071)
+    else: return 151 + ((200-151)/(0.105-0.086)) * (ppm - 0.086)
+
+def calc_pm25_aqi(ug):
+    if ug <= 12.0: return (50/12.0) * ug
+    elif ug <= 35.4: return 51 + ((100-51)/(35.4-12.1)) * (ug - 12.1)
+    elif ug <= 55.4: return 101 + ((150-101)/(55.4-35.5)) * (ug - 35.5)
+    else: return 151 + ((200-151)/(150.4-55.5)) * (ug - 55.5)
+
+def calc_pm10_aqi(ug):
+    if ug <= 54.0: return (50/54.0) * ug
+    elif ug <= 154.0: return 51 + ((100-51)/(154.0-55.0)) * (ug - 55.0)
+    else: return 101 + ((150-101)/(254.0-155.0)) * (ug - 155.0)
+
+aqi_o3 = df_final_aqi['OZONE_MAX_PPM'].apply(calc_ozone_aqi)
+aqi_pm25 = df_final_aqi['PM25_MAX_UGM3'].apply(calc_pm25_aqi)
+aqi_pm10 = df_final_aqi['PM10_MAX_UGM3'].apply(calc_pm10_aqi)
+
+df_final_aqi['DAILY_AQI'] = np.maximum.reduce([aqi_o3, aqi_pm25, aqi_pm10]).clip(0.0, 500.0)
+
+def get_epa_category(val):
+    if val <= 50: return 'Good'
+    elif val <= 100: return 'Moderate'
+    elif val <= 150: return 'Unhealthy for Sensitive Groups'
+    elif val <= 200: return 'Unhealthy'
+    elif val <= 300: return 'Very Unhealthy'
+    else: return 'Hazardous'
+
+df_final_aqi['AQI_CATEGORY'] = df_final_aqi['DAILY_AQI'].apply(get_epa_category)
+df_final_aqi['HIGH_AQI_ALERT'] = (df_final_aqi['DAILY_AQI'] > 100).astype(int)
+
+print('=== Summary Statistics of Composite EPA Daily AQI ===')
+print(df_final_aqi[['DAILY_AQI', 'OZONE_CONC_PPM', 'NO2_CONC_PPB', 'PM25_CONC_UGM3', 'PM10_CONC_UGM3', 'SO2_CONC_PPB']].describe())
+print('\n--- AQI Category Distribution ---')
+print(df_final_aqi['AQI_CATEGORY'].value_counts())
+============================================================
+
+*** CELL 11 (markdown) ***
+## Step 6: Visualizations — Multi-Pollutant Trajectories & AQI Profiles
+
+We visualize daily AQI trajectories and criteria pollutant concentrations across California, Illinois, New York, and Texas.
+============================================================
+
+*** CELL 12 (code) ***
+sns.set_theme(style='whitegrid', palette='muted')
+fig, axes = plt.subplots(2, 2, figsize=(16, 10), sharex=True)
+
+# 1. Composite Daily AQI Trend
+sns.lineplot(data=df_final_aqi, x='DATE', y='DAILY_AQI', hue='STATE', ax=axes[0, 0])
+axes[0, 0].set_title('1. Daily Composite EPA Air Quality Index (AQI) Trend (2021–2023)', fontweight='bold')
+axes[0, 0].set_ylabel('AQI Score (0 - 500)')
+
+# 2. Ground-Level Ozone Concentration Trend
+sns.lineplot(data=df_final_aqi, x='DATE', y='OZONE_CONC_PPM', hue='STATE', ax=axes[0, 1])
+axes[0, 1].set_title('2. Ground-Level Ozone Concentration (ppm)', fontweight='bold')
+axes[0, 1].set_ylabel('Ozone (ppm)')
+
+# 3. PM2.5 Concentration Trend
+sns.lineplot(data=df_final_aqi, x='DATE', y='PM25_CONC_UGM3', hue='STATE', ax=axes[1, 0])
+axes[1, 0].set_title('3. Fine Particulate Matter (PM2.5 Concentration µg/m³)', fontweight='bold')
+axes[1, 0].set_ylabel('PM2.5 (µg/m³)')
+
+# 4. NO2 Concentration Trend
+sns.lineplot(data=df_final_aqi, x='DATE', y='NO2_CONC_PPB', hue='STATE', ax=axes[1, 1])
+axes[1, 1].set_title('4. Nitrogen Dioxide (NO2 Concentration ppb)', fontweight='bold')
+axes[1, 1].set_ylabel('NO2 (ppb)')
+
+plt.tight_layout()
+plt.show()
+============================================================
+
+*** CELL 13 (markdown) ***
+## Step 7: Export Processed Multi-Pollutant AQI Dataset
+
+We export the final processed dataset to `processed_data/processed_daily_aqi_2021_2023.csv`.
+============================================================
+
+*** CELL 14 (code) ***
+os.makedirs('processed_data', exist_ok=True)
+output_path = os.path.join('processed_data', 'processed_daily_aqi_2021_2023.csv')
+df_final_aqi.to_csv(output_path, index=False)
+
+print(f'Successfully exported processed AQI dataset to: {output_path}')
+print(f'Final Output Shape: {df_final_aqi.shape[0]:,} rows, {df_final_aqi.shape[1]} columns')
+print('\nFinal Features Exported:')
+print(list(df_final_aqi.columns))
+============================================================
+
